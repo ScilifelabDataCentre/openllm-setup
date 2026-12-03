@@ -112,7 +112,8 @@ async def test_submit_stores_answers_and_marks_user(q):
     assert submitted(q) == [{
         'organisation': 'Example University', 'positions': ['PhD student', 'Other'], 'positionOther': 'Lab manager',
         'scilifelabAffiliation': 'Affiliated research group member', 'plannedUses': ['Software development'],
-        'addToSlack': True, 'contactEmail': 'pending@example.org', 'altchaPayload': 'solved-payload'}]
+        'addToSlack': True, 'contactEmail': 'pending@example.org', 'openWebUIUserId': 'user-1',
+        'altchaPayload': 'solved-payload'}]
     q.users.update_user_by_id.assert_awaited_once_with('user-1', {'info': {'scilifelab_questionnaire': {
         'id': 'a5f3c3a4-0000-4000-8000-000000000001', 'submittedAt': '2026-11-13T12:00:00Z'}}})
 

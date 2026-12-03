@@ -14,6 +14,7 @@ service, installed through the Open WebUI admin interface.
 | [SciLifeLab Email Verification](functions/oi_email_verification_callback.py) | Event | Emails signup verification links; adds verified users to `email-verified`. See [below](#email-verification). |
 | [SciLifeLab Account Approval Notification](functions/oi_account_approval_notification.py) | Event | On `pending` → `user`, adds the user to `account-verified` and emails them. See [below](#account-approval-notification). |
 | [SciLifeLab Registration Questionnaire](functions/oi_registration_questionnaire.py) | Event | Collects affiliation and planned use from pending users into `whale-auth-tools`. See [below](#registration-questionnaire). |
+| [SciLifeLab Questionnaire Data Cleanup](functions/oi_questionnaire_data_cleanup.py) | Event | Deletes a user's questionnaire answers from `whale-auth-tools` when the account is deleted. See [below](#questionnaire-data-cleanup). |
 | [SciLifeLab ALTCHA Browser Gate](functions/oi_altcha_browser_gate.py) | Event | Proof-of-work browser check for the optional `altchaGate` NGINX proxy. See [below](#altcha-browser-gate). |
 
 > [!Warning]
@@ -123,7 +124,8 @@ Notes:
 
 Serves a form at `/auth/registration-questionnaire` to signed-in `pending` users
 and stores the answers in `whale-auth-tools`, with the account email as
-`contactEmail`. Each account submits once; the submission ID is stored under
+`contactEmail` and the account ID as `openWebUIUserId` (needs `whale-auth-tools`
+0.5.0+). Each account submits once; the submission ID is stored under
 `scilifelab_questionnaire` in the user's `info`. Questions come from the
 `whale-auth-tools` schema. It does not approve users or send Slack invitations.
 
@@ -148,6 +150,23 @@ Please fill in the questionnaire so your account can be approved. <a href="/auth
 | --- | --- | --- |
 | `require_altcha` | `true` | Embed ALTCHA; keep on while the service has `ALTCHA_REQUIRED=true`. |
 | `altcha_widget_url` | `/static/altcha/altcha-3.5.0.min.js` | Same-origin path of the ALTCHA v3 widget. |
+
+## Questionnaire data cleanup
+
+On `user.deleted` (admin deletion or SCIM), deletes every `whale-auth-tools`
+submission with that account's `openWebUIUserId`. No Valves or routes; no restart needed.
+
+**Setup:** deploy `whale-auth-tools` 0.5.0+, set `WHALE_AUTH_URL` and
+`WHALE_AUTH_API_TOKEN` as for the [questionnaire](#registration-questionnaire),
+install with ID `questionnaire_data_cleanup`, and enable.
+
+Notes:
+
+- Submissions stored by Registration Questionnaire before 0.3.0 have no account
+  ID and are not deleted; remove them by ID (`DELETE /api/v1/questionnaire/submissions/{id}`).
+- Connection and 5xx errors are retried three times over about 20 seconds; a
+  deletion that still fails is logged with the user ID and must be repeated by hand.
+- Deletions while the Function is disabled are not replayed.
 
 ## ALTCHA browser gate
 

@@ -4,7 +4,7 @@ oi_type: event
 function_id: registration_questionnaire
 description: Ask pending users about their affiliation and planned use, and store the answers in whale-auth-tools.
 author: SciLifeLab
-version: 0.2.1
+version: 0.3.0
 requirements: httpx==0.28.1
 
 Deployment: WHALE_AUTH_URL, WHALE_AUTH_API_TOKEN (the same settings as the
@@ -16,7 +16,9 @@ POST /api/v1/registration-questionnaire/status returns {"required": bool}; the
 SciLifeLab Open WebUI fork calls it from the pending screen and redirects to the
 form. Linking from the Pending User Overlay Content also works. Answers are stored only in
 whale-auth-tools, with the account email as contactEmail so administrators can
-match them to the account; the user's info records only the submission ID.
+match them to the account, and the account ID as openWebUIUserId so the
+questionnaire_data_cleanup Function can delete them with the account (needs
+whale-auth-tools 0.5.0 or later). The user's info records only the submission ID.
 
 When require_altcha is on (needed when whale-auth-tools runs with
 ALTCHA_REQUIRED=true), the form embeds the ALTCHA widget served at
@@ -239,7 +241,7 @@ class Event:
             errors.append("Please complete the verification before submitting.")
         if errors:
             return await self.form(user, values, errors, schema, status_code=422)
-        payload = {**values, "contactEmail": user.email}
+        payload = {**values, "contactEmail": user.email, "openWebUIUserId": str(user.id)}
         if self.valves.require_altcha:
             payload["altchaPayload"] = altcha
         response = await self.upstream("POST", "/api/v1/questionnaire/submissions", payload)
