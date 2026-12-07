@@ -275,6 +275,25 @@ async def test_changed_email_offers_resend_but_outages_do_not(callback):
     assert b"<form" not in response.body
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["user", "admin"])
+async def test_link_opened_after_approval_does_not_restore_group(callback, role):
+    event = callback.Event()
+    get, post = await confirmation_endpoints(callback, event)
+    token = event.serializer.dumps({"user_id": "user-1", "email": "user@example.org"})
+    callback.Users.get_user_by_id = AsyncMock(return_value=SimpleNamespace(
+        id="user-1", email="user@example.org", role=role,
+    ))
+    callback.Groups.get_group_by_name = AsyncMock(return_value=SimpleNamespace(id="verified"))
+    callback.Groups.get_groups_by_member_id = AsyncMock(return_value=[])
+    callback.Groups.add_users_to_group = AsyncMock(return_value=True)
+    response = await post(form_post(token))
+    assert response.status_code == 200
+    assert b"already active" in response.body
+    assert b"waiting for admin approval" not in response.body
+    callback.Groups.add_users_to_group.assert_not_awaited()
+
+
 def test_email_uses_valve_headers_and_deployment_mailbox(callback, monkeypatch):
     monkeypatch.setenv("GMAIL_CREDENTIALS_JSON", "{}")
     monkeypatch.setenv("GMAIL_DELEGATED_USER", "delegate@example.org")

@@ -2,7 +2,7 @@
 title: SciLifeLab Email Verification
 id: email_verification
 description: Verify signup email ownership via Gmail API and the email-verified group.
-version: 0.4.1
+version: 0.4.2
 requirements: google-auth,requests,itsdangerous
 
 Required Kubernetes environment variables (the Function stays inactive
@@ -689,6 +689,13 @@ class Event:
             raise HTTPException(404, "Account not found")
         if not user.email or user.email.strip().lower() != payload["email"]:
             raise HTTPException(400, "Account email has changed")
+        if user.role != "pending":
+            # Approval moves users from email-verified to account-verified; an
+            # old link opened afterwards must not add them back.
+            return page(
+                "No verification needed",
+                "<p>Your account is already active. You can sign in.</p>",
+            )
 
         group = await Groups.get_group_by_name(GROUP_NAME)
         if group is None:

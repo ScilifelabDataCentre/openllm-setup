@@ -40,9 +40,14 @@ def approval(monkeypatch, request):
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
-    module.Groups.get_group_by_name = AsyncMock(return_value=SimpleNamespace(id="verified-group"))
+    groups = {
+        "account-verified": SimpleNamespace(id="verified-group"),
+        "email-verified": SimpleNamespace(id="email-group"),
+    }
+    module.Groups.get_group_by_name = AsyncMock(side_effect=groups.get)
     module.Groups.get_groups_by_member_id = AsyncMock(return_value=[])
     module.Groups.add_users_to_group = AsyncMock(return_value=True)
+    module.Groups.remove_users_from_group = AsyncMock()
     module.Config.get = AsyncMock(return_value="https://example.org")
     module.Users.update_user_by_id = AsyncMock()
     module.Users.update_user_role_by_id = AsyncMock()
@@ -131,7 +136,7 @@ async def test_marked_pending_user_approved_receives_email(approval, name, paylo
     event.send_approval_email.assert_called_once_with(
         "user@example.org", "Ada", "https://example.org"
     )
-    approval.Groups.get_group_by_name.assert_awaited_once_with("account-verified")
+    approval.Groups.get_group_by_name.assert_any_await("account-verified")
     approval.Groups.add_users_to_group.assert_awaited_once_with("verified-group", ["user-1"])
     # The marker is cleared, preserving unrelated info.
     assert saved_info(approval) == {"other": 1, **SUBMITTED}
@@ -293,16 +298,19 @@ async def test_existing_membership_is_preserved(approval):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["missing", "failed", "exception"])
+@pytest.mark.parametrize("failure", ["missing", "failed", "exception", "remove"])
 async def test_group_failure_preserves_marker_for_retry(approval, failure):
     user = make_user("user", marked=True, info=SUBMITTED)
     event = make_event(approval, user)
     if failure == "missing":
-        approval.Groups.get_group_by_name.return_value = None
+        approval.Groups.get_group_by_name = AsyncMock(return_value=None)
     elif failure == "failed":
         approval.Groups.add_users_to_group.return_value = False
-    else:
+    elif failure == "exception":
         approval.Groups.add_users_to_group.side_effect = RuntimeError("Database unavailable")
+    else:
+        approval.Groups.get_groups_by_member_id = AsyncMock(return_value=[SimpleNamespace(id="email-group")])
+        approval.Groups.remove_users_from_group.side_effect = RuntimeError("Database unavailable")
     with pytest.raises(RuntimeError):
         await event.event(ROLE_UPDATED[1], __event_name__=ROLE_UPDATED[0])
     assert user.info[approval.PENDING_MARKER] is True
@@ -373,3 +381,45 @@ async def test_questionnaire_requirement_can_be_disabled(approval):
     await event.event(ROLE_UPDATED[1], __event_name__=ROLE_UPDATED[0])
     approval.Users.update_user_role_by_id.assert_not_awaited()
     event.send_approval_email.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send", [True, False])
+async def test_approval_removes_email_verified_membership(approval, send):
+    approval.Groups.get_groups_by_member_id = AsyncMock(
+        return_value=[SimpleNamespace(id="email-group"), SimpleNamespace(id="other-group")]
+    )
+    event = make_event(approval, make_user("user", marked=True, info=SUBMITTED))
+    event.valves = event.Valves(send_on_approval=send)
+    await event.event(ROLE_UPDATED[1], __event_name__=ROLE_UPDATED[0])
+    approval.Groups.add_users_to_group.assert_awaited_once_with("verified-group", ["user-1"])
+    approval.Groups.remove_users_from_group.assert_awaited_once_with("email-group", ["user-1"])
+
+
+@pytest.mark.asyncio
+async def test_approval_without_email_verified_membership_removes_nothing(approval):
+    event = make_event(approval, make_user("user", marked=True, info=SUBMITTED))
+    await event.event(ROLE_UPDATED[1], __event_name__=ROLE_UPDATED[0])
+    approval.Groups.remove_users_from_group.assert_not_awaited()
+    event.send_approval_email.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_approval_works_without_email_verified_group(approval):
+    approval.Groups.get_group_by_name = AsyncMock(
+        side_effect={"account-verified": SimpleNamespace(id="verified-group")}.get
+    )
+    event = make_event(approval, make_user("user", marked=True, info=SUBMITTED))
+    await event.event(ROLE_UPDATED[1], __event_name__=ROLE_UPDATED[0])
+    approval.Groups.add_users_to_group.assert_awaited_once()
+    approval.Groups.remove_users_from_group.assert_not_awaited()
+    event.send_approval_email.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,info", [("pending", SUBMITTED), ("user", {})])
+async def test_unapproved_users_keep_email_verified(approval, role, info):
+    approval.Groups.get_groups_by_member_id = AsyncMock(return_value=[SimpleNamespace(id="email-group")])
+    event = make_event(approval, make_user(role, marked=True, info=info))
+    await event.event(ROLE_UPDATED[1], __event_name__=ROLE_UPDATED[0])
+    approval.Groups.remove_users_from_group.assert_not_awaited()

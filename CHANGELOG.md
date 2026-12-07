@@ -20,4 +20,7 @@ Notable changes to this repository, newest first. One line per change.
   so answers can be deleted with the account.
 - Open WebUI: Account Approval Notification returns users approved without a
   questionnaire submission to pending (`require_questionnaire`, default on).
+- Open WebUI: Account Approval Notification removes approved users from
+  `email-verified` when adding them to `account-verified`; Email Verification
+  links no longer re-add users who are no longer pending.
 - Open WebUI: Condensed the Functions README to setup, settings, and key caveats.

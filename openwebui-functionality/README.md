@@ -12,7 +12,7 @@ service, installed through the Open WebUI admin interface.
 | [Request Quota Guard](functions/oi_request_quota_guard.py) | Filter | Limits user requests per minute and logs usage. |
 | [Rate Limit Enforcer](functions/oi_rate_limit_enforcer.py) | Filter | Limits user requests per minute. |
 | [SciLifeLab Email Verification](functions/oi_email_verification_callback.py) | Event | Emails signup verification links; adds verified users to `email-verified`. See [below](#email-verification). |
-| [SciLifeLab Account Approval Notification](functions/oi_account_approval_notification.py) | Event | On `pending` → `user`, adds the user to `account-verified` and emails them. See [below](#account-approval-notification). |
+| [SciLifeLab Account Approval Notification](functions/oi_account_approval_notification.py) | Event | On `pending` → `user`, moves the user from `email-verified` to `account-verified` and emails them. See [below](#account-approval-notification). |
 | [SciLifeLab Registration Questionnaire](functions/oi_registration_questionnaire.py) | Event | Collects affiliation and planned use from pending users into `whale-auth-tools`. See [below](#registration-questionnaire). |
 | [SciLifeLab Questionnaire Data Cleanup](functions/oi_questionnaire_data_cleanup.py) | Event | Deletes a user's questionnaire answers from `whale-auth-tools` when the account is deleted. See [below](#questionnaire-data-cleanup). |
 | [SciLifeLab ALTCHA Browser Gate](functions/oi_altcha_browser_gate.py) | Event | Proof-of-work browser check for the optional `altchaGate` NGINX proxy. See [below](#altcha-browser-gate). |
@@ -53,6 +53,7 @@ Common rules for the Event Functions below:
 Sends a verification link to new `pending` signups via the Gmail API. Clicking
 **Verify email** on the link page adds the user to `email-verified`; it does not
 approve the account. Changing email removes the membership and invalidates old links.
+Links opened by users who are no longer `pending` change nothing.
 
 **Setup**
 
@@ -95,7 +96,8 @@ Notes:
 ## Account approval notification
 
 When a user marked as pending becomes `user` (admin approval or SCIM), adds them
-to `account-verified` and sends an approval email via Gmail. No routes; no restart
+to `account-verified`, removes them from `email-verified` if present, and sends
+an approval email via Gmail. No routes; no restart
 needed.
 
 **Setup:** create group `account-verified` (no permissions, sharing off), set the
