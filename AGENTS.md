@@ -16,6 +16,8 @@ Open WebUI application source or its image build pipeline.
 - `vllm-02-safespring-docker/`: SafeSpring vLLM deployment using Docker Compose.
 - `vllm-03-c3se-podman/`: C3SE single-node and multi-node vLLM services, model
   configuration, and the LiteLLM/PostgreSQL proxy, using Podman and user systemd.
+- `zimage-kth-cluster-helm/`: Z-Image-Turbo text-to-image Helm chart (vLLM-Omni,
+  A40) with Gateway API routing.
 - `monitoring/`: Kustomize resources for the OpenTelemetry bridge and remote logs.
 
 Read the relevant component README before changing it. Use current manifests and

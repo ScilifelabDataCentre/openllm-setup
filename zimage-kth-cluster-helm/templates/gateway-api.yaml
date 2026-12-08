@@ -1,0 +1,124 @@
+{{- if .Values.gateway.enabled }}
+{{- if not .Values.gateway.hostnames }}
+{{- fail "gateway.hostnames must list at least one hostname when gateway.enabled is true." }}
+{{- end }}
+{{- if not .Values.gateway.paths }}
+{{- fail "gateway.paths must list at least one path when gateway.enabled is true." }}
+{{- end }}
+{{- if .Values.gateway.allowedSourceRanges }}
+# Only requests from these source ranges reach the route; NGINX answers 403 otherwise.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsFilter
+metadata:
+  name: {{ include "zimage.fullname" . }}-allowlist
+  labels:
+    {{- include "zimage.labels" . | nindent 4 }}
+spec:
+  snippets:
+    - context: http.server.location
+      value: |
+        {{- range .Values.gateway.allowedSourceRanges }}
+        allow {{ . }};
+        {{- end }}
+        deny all;
+---
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "zimage.fullname" . }}
+  labels:
+    {{- include "zimage.labels" . | nindent 4 }}
+spec:
+  hostnames:
+    {{- range .Values.gateway.hostnames }}
+    - {{ . | quote }}
+    {{- end }}
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Values.gateway.parent.name }}
+      namespace: {{ .Values.gateway.parent.namespace }}
+      port: 443
+    {{- if .Values.gateway.listeners }}
+    - group: gateway.networking.k8s.io
+      kind: ListenerSet
+      name: {{ include "zimage.fullname" . }}-listener
+      namespace: {{ .Release.Namespace }}
+      port: 443
+    {{- end }}
+  rules:
+    - matches:
+        {{- range .Values.gateway.paths }}
+        - path:
+            type: {{ default "PathPrefix" .type }}
+            value: {{ .path | quote }}
+        {{- end }}
+      {{- if .Values.gateway.allowedSourceRanges }}
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.nginx.org
+            kind: SnippetsFilter
+            name: {{ include "zimage.fullname" . }}-allowlist
+      {{- end }}
+      backendRefs:
+        - name: {{ include "zimage.fullname" . | quote }}
+          port: {{ .Values.service.port }}
+      {{- with .Values.gateway.timeouts.request }}
+      timeouts:
+        request: {{ . | quote }}
+      {{- end }}
+{{- if .Values.gateway.listeners }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: {{ include "zimage.fullname" . }}-listener
+  labels:
+    {{- include "zimage.labels" . | nindent 4 }}
+  annotations:
+    # Enables automated TLS certificate creation and renewal by cert-manager
+    cert-manager.io/cluster-issuer: {{ .Values.gateway.clusterIssuer }}
+spec:
+  parentRef:
+    name: {{ .Values.gateway.parent.name }}
+    kind: Gateway
+    group: gateway.networking.k8s.io
+    namespace: {{ .Values.gateway.parent.namespace }}
+  listeners:
+    {{- range $i, $host := .Values.gateway.listeners }}
+    - name: https-{{ $i }}
+      hostname: {{ $host | quote }}
+      port: 443
+      protocol: HTTPS
+      tls:
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: {{ $host | quote }}
+        mode: Terminate
+    # Necessary for ACME challenge resolution
+    - name: http-{{ $i }}
+      hostname: {{ $host | quote }}
+      port: 80
+      protocol: HTTP
+    {{- end }}
+{{- end }}
+{{- if .Values.gateway.clientSettings.enabled }}
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ClientSettingsPolicy
+metadata:
+  name: {{ include "zimage.fullname" . }}-client-settings
+  labels:
+    {{- include "zimage.labels" . | nindent 4 }}
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: {{ include "zimage.fullname" . }}
+  body:
+    maxSize: {{ .Values.gateway.clientSettings.maxBodySize | quote }}
+{{- end }}
+{{- end }}

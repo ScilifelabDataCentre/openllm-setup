@@ -1,0 +1,149 @@
+nameOverride: ""
+fullnameOverride: "z-image-turbo"
+
+replicaCount: 1
+
+serviceAccount:
+  create: true
+  name: ""
+
+image:
+  # The vLLM-Omni CUDA image has no entrypoint; the chart sets `vllm serve ... --omni`.
+  repository: vllm/vllm-omni
+  tag: "v0.34.0"
+  pullPolicy: IfNotPresent
+
+model:
+  id: "Tongyi-MAI/Z-Image-Turbo"
+  # Name clients send as `model`; empty serves under the Hugging Face ID.
+  servedName: "z-image-turbo"
+  # Hugging Face commit the weights are pinned to; empty follows main.
+  revision: "f332072aa78be7aecdf3ee76d5c247082da564a6"
+  # Optional: "fp8" lowers peak VRAM (~25 GB -> ~20 GB) and speeds up generation.
+  quantization: ""
+  # Optional diffusion cache acceleration: "tea_cache" or "cache_dit".
+  cacheBackend: ""
+  # Adds --vae-use-slicing --vae-use-tiling; only needed if decoding runs out of memory.
+  vaeSlicingTiling: false
+  extraArgs: []
+
+# Resource allocation follows the cluster GPU Pod template: one nvidia.com/gpu
+# limit and a toleration for the GPU node taint. Z-Image-Turbo peaks at about
+# 25 GB VRAM, so it targets the full 48 GB A40 profile, not the 16C vGPU slices.
+gpu:
+  resourceName: "nvidia.com/gpu"
+  count: 1
+  nodeSelector:
+    nvidia.com/gpu.product: NVIDIA-A40-48C
+  tolerations:
+    - key: "nvidia.com/gpu"
+      operator: "Exists"
+      effect: "NoSchedule"
+  affinity: {}
+
+apiKey:
+  # Required. Secret holding the bearer token clients send to /v1/* endpoints.
+  existingSecret: "z-image-turbo-api-key"
+  secretKey: "api-key"
+
+huggingface:
+  # Optional; the model is not gated. Set to avoid anonymous download rate limits.
+  existingSecret: ""
+  secretKey: "token"
+
+persistence:
+  # Hugging Face cache; the model repository is about 33 GB.
+  enabled: true
+  existingClaim: ""
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 60Gi
+
+dshmSize: 8Gi
+
+# A40-48C nodes have 32 CPUs and ~47 GiB allocatable memory. The /dev/shm
+# emptyDir counts toward the memory limit.
+resources:
+  requests:
+    cpu: "4"
+    memory: 16Gi
+  limits:
+    cpu: "16"
+    memory: 40Gi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+extraEnv: []
+
+terminationGracePeriodSeconds: 60
+
+service:
+  type: ClusterIP
+  port: 8091
+  targetPort: 8091
+
+# The first start downloads ~33 GB; allow up to 30 minutes.
+startupProbe:
+  periodSeconds: 10
+  failureThreshold: 180
+readinessProbe:
+  periodSeconds: 10
+  timeoutSeconds: 5
+livenessProbe:
+  periodSeconds: 30
+  timeoutSeconds: 10
+  failureThreshold: 5
+
+gateway:
+  enabled: true
+  parent:
+    name: default
+    namespace: gateway
+  clusterIssuer: letsencrypt-prod-gapi
+  timeouts:
+    # NGINX Gateway Fabric ignores HTTPRoute timeouts (UnsupportedField); leave
+    # empty there. Its default upstream read timeout is 60s.
+    request: ""
+  # Paths exposed through the Gateway; everything else returns 404 there.
+  paths:
+    - type: Exact
+      path: /v1/images/generations
+  # Source CIDRs allowed through the Gateway (NGINX SnippetsFilter); empty allows all.
+  # The Gateway Service uses externalTrafficPolicy: Local, so NGINX sees real
+  # client IPs; in-cluster pods calling the public hostname arrive from the pod CIDR.
+  allowedSourceRanges:
+    - 10.42.0.0/16
+    # KTH Rancher node network. Pods in other clusters (e.g. Open WebUI on
+    # scilifelab-2-prod) are source-NATed to their node IP in this range.
+    - 130.237.0.0/16
+  hostnames:
+    - z-image.scilifelab-1-dev.sys.kth.se
+  # Hostnames that need their own HTTPS listener and cert-manager certificate.
+  # Leave empty for hostnames already served by the shared Gateway.
+  listeners:
+    - z-image.scilifelab-1-dev.sys.kth.se
+  clientSettings:
+    enabled: false
+    maxBodySize: "20m"
+
+networkPolicy:
+  # Restricts pod ingress to the listed namespaces and the release namespace.
+  # The NGINX Gateway data plane runs in the `gateway` namespace.
+  enabled: true
+  allowedNamespaces:
+    - gateway

@@ -6,6 +6,8 @@ Notable changes to this repository, newest first. One line per change.
 
 ### Added
 
+- Helm: Z-Image-Turbo text-to-image chart served by vLLM-Omni on an A40-48C
+  node; only image generation is routed, from KTH cluster networks, with an API key.
 - Open WebUI: Questionnaire Data Cleanup Event deleting a user's questionnaire
   answers from whale-auth-tools when the account is deleted.
 - Open WebUI: ALTCHA Browser Gate Event serving a browser check for the NGINX

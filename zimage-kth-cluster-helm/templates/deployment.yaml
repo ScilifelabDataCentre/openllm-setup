@@ -1,0 +1,151 @@
+{{- if not .Values.apiKey.existingSecret }}
+{{- fail "apiKey.existingSecret is required: the service is exposed through the Gateway and must not run unauthenticated." }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "zimage.fullname" . }}
+  labels:
+    {{- include "zimage.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "zimage.selectorLabels" . | nindent 6 }}
+  # A single GPU node cannot hold two copies during a rolling update.
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        {{- include "zimage.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "zimage.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.gpu.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpu.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpu.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: vllm-omni
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The vLLM-Omni CUDA image has no entrypoint; the full command is required.
+          command:
+            - vllm
+            - serve
+            - {{ .Values.model.id | quote }}
+            - "--omni"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - {{ .Values.service.targetPort | quote }}
+            {{- if .Values.model.servedName }}
+            - "--served-model-name"
+            - {{ .Values.model.servedName | quote }}
+            {{- end }}
+            {{- if .Values.model.revision }}
+            - "--revision"
+            - {{ .Values.model.revision | quote }}
+            {{- end }}
+            {{- if .Values.model.quantization }}
+            - "--quantization"
+            - {{ .Values.model.quantization | quote }}
+            {{- end }}
+            {{- if .Values.model.cacheBackend }}
+            - "--cache-backend"
+            - {{ .Values.model.cacheBackend | quote }}
+            {{- end }}
+            {{- if .Values.model.vaeSlicingTiling }}
+            - "--vae-use-slicing"
+            - "--vae-use-tiling"
+            {{- end }}
+            {{- range .Values.model.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+              protocol: TCP
+          env:
+            - name: HOME
+              value: /data
+            - name: HF_HOME
+              value: /data/huggingface
+            - name: XDG_CACHE_HOME
+              value: /data/cache
+            - name: USER
+              value: "vllm"
+            # Upstream vLLM AuthenticationMiddleware protects /v1/*; /health stays open for probes.
+            - name: VLLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.apiKey.existingSecret | quote }}
+                  key: {{ .Values.apiKey.secretKey | quote }}
+            {{- if .Values.huggingface.existingSecret }}
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.huggingface.existingSecret | quote }}
+                  key: {{ .Values.huggingface.secretKey | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            requests:
+              cpu: {{ .Values.resources.requests.cpu | quote }}
+              memory: {{ .Values.resources.requests.memory | quote }}
+            limits:
+              {{ .Values.gpu.resourceName }}: {{ .Values.gpu.count }}
+              cpu: {{ .Values.resources.limits.cpu | quote }}
+              memory: {{ .Values.resources.limits.memory | quote }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: hf-cache
+              mountPath: /data
+            - name: dshm
+              mountPath: /dev/shm
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: {{ .Values.startupProbe.periodSeconds }}
+            failureThreshold: {{ .Values.startupProbe.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.readinessProbe.timeoutSeconds }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: {{ .Values.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.livenessProbe.failureThreshold }}
+      volumes:
+        - name: hf-cache
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "zimage.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.dshmSize }}
