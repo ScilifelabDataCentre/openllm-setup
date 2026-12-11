@@ -14,8 +14,8 @@ test = [
     "google-auth",
     "requests",
     "itsdangerous",
+    "redis==8.2.0",
     "httpx==0.29.0",
-    "redis==8.0.1",
 ]
 
 [tool.pytest.ini_options]
