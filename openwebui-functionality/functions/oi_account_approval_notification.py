@@ -2,9 +2,9 @@
 title: SciLifeLab Account Approval Notification
 oi_type: event
 function_id: account_approval_notification
-description: Add approved users to account-verified and email them via the Gmail API.
+description: Move approved users from email-verified to account-verified and email them via the Gmail API.
 author: SciLifeLab
-version: 0.3.0
+version: 0.4.0
 requirements: google-auth,requests
 
 Required Kubernetes environment variables (the Function stays inactive
@@ -25,7 +25,8 @@ records a marker in the user's info while the user is pending (on account
 creation, on a change to pending, and for all pending users when each
 backend process first handles an event) and emails only marked users whose role
 becomes "user". Approved users are first added to the existing account-verified
-group, even when emails are paused. Demotions such as admin -> user do nothing.
+group and removed from email-verified, even when emails are paused. Demotions
+such as admin -> user do nothing.
 
 With require_questionnaire on, an approval to "user" of an account without a
 registration questionnaire submission (recorded by the registration_questionnaire
@@ -66,6 +67,8 @@ PENDING_MARKER = "scilifelab_awaiting_approval"
 # Key the registration_questionnaire Function sets in the user's info on submission.
 QUESTIONNAIRE_KEY = "scilifelab_questionnaire"
 GROUP_NAME = "account-verified"
+# Group the email verification Function adds verified users to; left on approval.
+EMAIL_VERIFIED_GROUP_NAME = "email-verified"
 
 
 class Event:
@@ -223,6 +226,11 @@ class Event:
             result = await Groups.add_users_to_group(group.id, [user.id])
             if not result:
                 raise RuntimeError("Unable to save account approval group membership")
+        # account-verified supersedes email-verified. The group is optional here:
+        # deployments without email verification have none.
+        email_group = await Groups.get_group_by_name(EMAIL_VERIFIED_GROUP_NAME)
+        if email_group is not None and any(item.id == email_group.id for item in memberships):
+            await Groups.remove_users_from_group(email_group.id, [user.id])
 
         if not self.valves.send_on_approval:
             log.info("Approval email paused; not notifying user id %s", user.id)
