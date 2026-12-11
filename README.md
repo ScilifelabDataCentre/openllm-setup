@@ -19,6 +19,7 @@ Deployment folder names follow the below template names: {what deployed}-{option
     /openwebui-kth-cluster-helm     Helm charts for the Open WebUI deployment on the KTH cluster.
     /embeddings-kth-cluster-helm    Helm chart for the BGE-M3 embeddings backend (vLLM) on the KTH cluster, backing Open WebUI RAG.
     /vllm-02-safespring-docker      Docker Compose files for the vLLM deployment on the SafeSpring 02 VM.
+    /zimage-kth-cluster-helm        Helm chart for Z-Image-Turbo text-to-image (vLLM-Omni, A40) on the KTH cluster.
 ```
 
 ## Live deployments

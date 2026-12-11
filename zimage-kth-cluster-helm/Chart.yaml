@@ -1,0 +1,6 @@
+apiVersion: v2
+name: zimage-kth-cluster-helm
+description: Z-Image-Turbo text-to-image service served by vLLM-Omni on an NVIDIA A40, exposed through Gateway API.
+type: application
+version: 0.1.0
+appVersion: "Z-Image-Turbo"
