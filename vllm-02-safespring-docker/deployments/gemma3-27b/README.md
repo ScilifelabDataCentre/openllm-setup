@@ -12,7 +12,7 @@ Served by vLLM with an OpenAI-compatible endpoint at http://<host>:8000/v1
 
 ```bash
 cd deployments/gemma3-27b
-docker compose up -d --build
+docker compose --env-file ../.env up -d --build
 ```
 
 ## Test
