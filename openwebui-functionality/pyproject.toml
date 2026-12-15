@@ -14,7 +14,7 @@ test = [
     "google-auth",
     "requests",
     "itsdangerous",
-    "redis==8.2.0",
+    "redis==8.2.1",
     "httpx==0.29.0",
 ]
 
