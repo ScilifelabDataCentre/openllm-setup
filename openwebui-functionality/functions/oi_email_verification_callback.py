@@ -2,7 +2,7 @@
 title: SciLifeLab Email Verification
 id: email_verification
 description: Verify signup email ownership via Gmail API and the email-verified group.
-version: 0.4.1
+version: 0.5.0
 requirements: google-auth,requests,itsdangerous
 
 Required Kubernetes environment variables (the Function stays inactive
@@ -36,6 +36,12 @@ The link displays a confirmation form. Email ownership is marked verified
 only on POST, avoiding activation by common email-link preview scanners.
 Expired or invalid links show an error page offering a new email.
 
+Only addresses at a domain in ALLOWED_EMAIL_DOMAINS (Swedish universities and
+scilifelab.se), or a subdomain such as student.uu.se, can sign up: while this
+Function is enabled, it rejects other signups at /api/v1/auths/signup before
+an account is created, and it never verifies such addresses. Edit the set to
+change it. Admin-created and OAuth/LDAP accounts are not checked.
+
 Signed-in pending users who are not yet in the group can request another
 email by POSTing to EMAIL_VERIFICATION_URL + "/resend" (a GET there shows a
 button). Add the button to Admin Settings > General > Pending User Overlay
@@ -58,12 +64,12 @@ from email.utils import formatdate
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import BackgroundTasks, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
-from starlette.routing import Mount
+from starlette.routing import Match, Mount, Route
 
 from open_webui.models.functions import Functions
 from open_webui.models.groups import Groups
@@ -85,6 +91,50 @@ OWN_ROUTE_NAMES = {
     RESEND_POST_ROUTE_NAME,
 }
 LEGACY_ROUTE_NAME = "email_verification_verify"
+SIGNUP_PATH = "/api/v1/auths/signup"
+SIGNUP_GUARD_ROUTE_NAME = "scilifelab_signup_domain_guard"
+SIGNUP_BODY_LIMIT = 64 * 1024
+SIGNUP_DOMAIN_REFUSAL = (
+    "Sign up is limited to Swedish university and SciLifeLab email addresses. "
+    "To request an account with another email address, contact "
+    "openllm@scilifelab.se."
+)
+# Swedish universities and SciLifeLab; subdomains are also accepted.
+ALLOWED_EMAIL_DOMAINS = frozenset({
+    "scilifelab.se",
+    "bth.se",  # Blekinge Institute of Technology
+    "chalmers.se",  # Chalmers University of Technology
+    "du.se",  # Dalarna University
+    "fhs.se",  # Swedish Defence University
+    "gih.se",  # Swedish School of Sport and Health Sciences
+    "gu.se",  # University of Gothenburg
+    "hb.se",  # University of Borås
+    "hh.se",  # Halmstad University
+    "hhs.se",  # Stockholm School of Economics
+    "hig.se",  # University of Gävle
+    "his.se",  # University of Skövde
+    "hkr.se",  # Kristianstad University
+    "hv.se",  # University West
+    "ju.se",  # Jönköping University
+    "kau.se",  # Karlstad University
+    "ki.se",  # Karolinska Institutet
+    "kth.se",  # KTH Royal Institute of Technology
+    "liu.se",  # Linköping University
+    "lnu.se",  # Linnaeus University
+    "ltu.se",  # Luleå University of Technology
+    "lu.se",  # Lund University
+    "lth.se",  # Faculty of Engineering, Lund University
+    "mau.se",  # Malmö University
+    "mdu.se",  # Mälardalen University
+    "miun.se",  # Mid Sweden University
+    "nrm.se",  # Swedish Museum of Natural History
+    "oru.se",  # Örebro University
+    "sh.se",  # Södertörn University
+    "slu.se",  # Swedish University of Agricultural Sciences
+    "su.se",  # Stockholm University
+    "umu.se",  # Umeå University
+    "uu.se",  # Uppsala University
+})
 REQUIRED_SETTINGS = (
     "EMAIL_VERIFICATION_URL",
     "GMAIL_CREDENTIALS_JSON",
@@ -99,6 +149,26 @@ def duration_seconds(value: str) -> int:
         raise ValueError("Durations must be positive seconds or like 30m, 24h, 7d")
     multipliers = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
     return int(match.group(1)) * multipliers[match.group(2)]
+
+
+def email_domain_allowed(email: str | None) -> bool:
+    """Accept allowlisted domains and their subdomains, case-insensitively."""
+    local, at, domain = (email or "").strip().lower().rpartition("@")
+    domain = domain.rstrip(".")
+    if not local or not at or not domain:
+        return False
+    return any(
+        domain == allowed or domain.endswith("." + allowed)
+        for allowed in ALLOWED_EMAIL_DOMAINS
+    )
+
+
+DOMAIN_NOT_ALLOWED = (
+    "<p>SciLifeLab OpenLLM is available to Swedish universities and SciLifeLab. "
+    "Register with your university or SciLifeLab email address.</p>"
+    "<p>To request an account with another email address, contact us at "
+    '<a href="mailto:openllm@scilifelab.se">openllm@scilifelab.se</a>.</p>'
+)
 
 
 def page(title: str, content: str, *, status_code: int = 200) -> HTMLResponse:
@@ -507,6 +577,7 @@ class Event:
             for offset, route in enumerate(added):
                 routes.insert(spa_index + offset, route)
 
+            self.install_signup_guard(app)
             self._registered_app = app
             log.info(
                 "Email verification routes registered at %s and %s before SPA mount (routes=%d)",
@@ -514,6 +585,87 @@ class Event:
                 resend_path,
                 len(added),
             )
+
+    def install_signup_guard(self, app):
+        """Refuse signups from other email domains before Open WebUI sees them.
+
+        Event Functions only run after an account exists, so the check has to
+        run in the signup request itself. A guard route placed first matches
+        the signup path, then re-dispatches allowed requests through the
+        router while skipping itself, reaching Open WebUI's own handler
+        however its routers are nested. Re-installs replace the old guard,
+        and a disabled Function passes requests through.
+        """
+        router = app.router
+        guard_key = f"{SIGNUP_GUARD_ROUTE_NAME}.checked"
+
+        async def guarded_signup(scope, receive, send):
+            chunks, size = [], 0
+            while True:
+                message = await receive()
+                if message["type"] != "http.request":
+                    return  # Client disconnected before sending the body.
+                chunks.append(message.get("body", b""))
+                size += len(chunks[-1])
+                if size > SIGNUP_BODY_LIMIT:
+                    await JSONResponse({"detail": "Request too large"}, 413)(
+                        scope, receive, send
+                    )
+                    return
+                if not message.get("more_body", False):
+                    break
+            body = b"".join(chunks)
+
+            if await self.refuses_signup(body):
+                log.warning("Refused signup with a non-allowlisted email domain")
+                await JSONResponse({"detail": SIGNUP_DOMAIN_REFUSAL}, 403)(
+                    scope, receive, send
+                )
+                return
+
+            replayed = False
+
+            async def replay():
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
+
+            await router({**scope, guard_key: True}, replay, send)
+
+        class SignupGuardRoute(Route):
+            def matches(self, scope):
+                if scope.get(guard_key):
+                    return Match.NONE, {}
+                return super().matches(scope)
+
+        guard = SignupGuardRoute(
+            SIGNUP_PATH,
+            guarded_signup,
+            methods=["POST"],
+            name=SIGNUP_GUARD_ROUTE_NAME,
+            include_in_schema=False,
+        )
+        guard.app = guarded_signup  # Raw ASGI; keep the body for re-dispatch.
+        for route in list(router.routes):
+            if getattr(route, "name", None) == SIGNUP_GUARD_ROUTE_NAME:
+                router.routes.remove(route)
+        router.routes.insert(0, guard)
+
+    async def refuses_signup(self, body: bytes) -> bool:
+        try:
+            email = json.loads(body).get("email")
+        except (ValueError, AttributeError):
+            return False  # Malformed requests get Open WebUI's own validation error.
+        if not isinstance(email, str) or email_domain_allowed(email):
+            return False
+        # The wrapper outlives a disabled Function until restart; check per request.
+        if self._function_id is not None:
+            function = await Functions.get_function_by_id(self._function_id)
+            if function is None or not function.is_active:
+                return False
+        return True
 
     async def on_signup(self, event: dict):
         if not self.valves.send_on_signup:
@@ -539,6 +691,13 @@ class Event:
         if user.role != "pending":
             log.warning(
                 "Skipping verification email: signup user %s is not pending", user.id
+            )
+            return
+        if not email_domain_allowed(user.email):
+            log.warning(
+                "Skipping verification email: signup user %s has a non-allowlisted "
+                "email domain",
+                user.id,
             )
             return
 
@@ -575,6 +734,8 @@ class Event:
                 "No verification needed",
                 "<p>Verification emails are only sent to accounts awaiting activation.</p>",
             )
+        if not email_domain_allowed(user.email):
+            return page("Email domain not eligible", DOMAIN_NOT_ALLOWED, status_code=403)
         group = await Groups.get_group_by_name(GROUP_NAME)
         if group is None:
             log.error("Missing group '%s'", GROUP_NAME)
@@ -662,6 +823,8 @@ class Event:
                 f'<form method="get" action="{html.escape(self.resend_path, quote=True)}">'
                 '<button type="submit">Request a new verification email</button></form>'
             )
+        elif error.status_code == 403:
+            content = DOMAIN_NOT_ALLOWED
         elif error.status_code >= 500:
             content = "<p>Please try again later.</p>"
         else:
@@ -689,6 +852,8 @@ class Event:
             raise HTTPException(404, "Account not found")
         if not user.email or user.email.strip().lower() != payload["email"]:
             raise HTTPException(400, "Account email has changed")
+        if not email_domain_allowed(user.email):
+            raise HTTPException(403, "Email domain not eligible")
 
         group = await Groups.get_group_by_name(GROUP_NAME)
         if group is None:
