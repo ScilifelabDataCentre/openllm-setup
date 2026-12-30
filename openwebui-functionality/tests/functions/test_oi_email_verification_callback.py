@@ -119,11 +119,11 @@ async def test_enabled_signup_sends_verification_link(callback):
     event.send_verification_email = MagicMock()
     callback.Groups.get_group_by_name = AsyncMock(return_value=SimpleNamespace(id="verified"))
     callback.Users.get_user_by_id = AsyncMock(return_value=SimpleNamespace(
-        id="user-1", email="user@example.org", role="pending",
+        id="user-1", email="user@uu.se", role="pending",
     ))
     await event.event({"subject": {"id": "user-1"}}, __event_name__="auth.signup")
     recipient, link = event.send_verification_email.call_args.args
-    assert recipient == "user@example.org"
+    assert recipient == "user@uu.se"
     assert link.startswith("https://example.org/auth/verify-email?")
     token = parse_qs(urlsplit(link).query)["token"][0]
     assert event.decode_token(token) == {"user_id": "user-1", "email": recipient}
@@ -190,7 +190,7 @@ async def test_existing_routes_reload_ttl_and_verify_while_sending_paused(callba
     await event.event({}, __id__="verification", __app__=app)
     get = next(route.endpoint for route in app.routes if route.name == callback.GET_ROUTE_NAME)
     post = next(route.endpoint for route in app.routes if route.name == callback.POST_ROUTE_NAME)
-    token = event.serializer.dumps({"user_id": "user-1", "email": "user@example.org"})
+    token = event.serializer.dumps({"user_id": "user-1", "email": "user@uu.se"})
     now = time.time()
     monkeypatch.setattr("itsdangerous.timed.time.time", lambda: now + 7200)
     saved = {"token_ttl": "1h", "send_on_signup": False}
@@ -206,7 +206,7 @@ async def test_existing_routes_reload_ttl_and_verify_while_sending_paused(callba
 
     saved["token_ttl"] = "3h"
     callback.Users.get_user_by_id = AsyncMock(return_value=SimpleNamespace(
-        id="user-1", email="user@example.org", role="pending",
+        id="user-1", email="user@uu.se", role="pending",
     ))
     callback.Groups.get_group_by_name = AsyncMock(return_value=SimpleNamespace(id="verified"))
     callback.Groups.get_groups_by_member_id = AsyncMock(return_value=[])
@@ -260,19 +260,72 @@ async def test_bad_links_render_page_offering_resend(callback, token, message):
 async def test_changed_email_offers_resend_but_outages_do_not(callback):
     event = callback.Event()
     _, post = await confirmation_endpoints(callback, event)
-    token = event.serializer.dumps({"user_id": "user-1", "email": "old@example.org"})
+    token = event.serializer.dumps({"user_id": "user-1", "email": "old@uu.se"})
     callback.Users.get_user_by_id = AsyncMock(return_value=PENDING)
     response = await post(form_post(token))
     assert response.status_code == 400
     assert b"Account email has changed" in response.body
     assert b"/auth/verify-email/resend" in response.body
 
-    token = event.serializer.dumps({"user_id": "user-1", "email": "user@example.org"})
+    token = event.serializer.dumps({"user_id": "user-1", "email": "user@uu.se"})
     callback.Groups.get_group_by_name = AsyncMock(return_value=None)
     response = await post(form_post(token))
     assert response.status_code == 503
     assert b"temporarily unavailable" in response.body
     assert b"<form" not in response.body
+
+
+@pytest.mark.parametrize("email,allowed", [
+    ("user@scilifelab.se", True),
+    ("User@KTH.SE", True),
+    (" user@uu.se ", True),
+    ("user@student.uu.se", True),
+    ("user@lth.se", True),
+    ("user@ki.se.", True),
+    ("user@gmail.com", False),
+    ("user@example.org", False),
+    ("user@kth.se.example.org", False),
+    ("user@notkth.se", False),
+    ("user@se", False),
+    ("kth.se", False),
+    ("@kth.se", False),
+    ("", False),
+    (None, False),
+])
+def test_email_domain_allowlist(callback, email, allowed):
+    assert callback.email_domain_allowed(email) is allowed
+
+
+@pytest.mark.asyncio
+async def test_signup_from_other_domain_sends_no_email(callback, caplog):
+    event = callback.Event()
+    event.send_verification_email = MagicMock()
+    callback.Groups.get_group_by_name = AsyncMock(return_value=SimpleNamespace(id="verified"))
+    callback.Users.get_user_by_id = AsyncMock(return_value=SimpleNamespace(
+        id="user-1", email="user@gmail.com", role="pending",
+    ))
+    await event.event({"subject": {"id": "user-1"}}, __event_name__="auth.signup")
+    event.send_verification_email.assert_not_called()
+    assert "non-allowlisted email domain" in caplog.text
+    assert "gmail.com" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_verification_refused_for_other_domain(callback):
+    event = callback.Event()
+    _, post = await confirmation_endpoints(callback, event)
+    token = event.serializer.dumps({"user_id": "user-1", "email": "user@gmail.com"})
+    callback.Users.get_user_by_id = AsyncMock(return_value=SimpleNamespace(
+        id="user-1", email="user@gmail.com", role="pending",
+    ))
+    callback.Groups.add_users_to_group = AsyncMock()
+    response = await post(form_post(token))
+    assert response.status_code == 403
+    assert b"Email domain not eligible" in response.body
+    assert b"Swedish universities and SciLifeLab" in response.body
+    assert b'href="mailto:openllm@scilifelab.se"' in response.body
+    assert b"<form" not in response.body
+    callback.Groups.add_users_to_group.assert_not_awaited()
 
 
 def test_email_uses_valve_headers_and_deployment_mailbox(callback, monkeypatch):
@@ -293,7 +346,7 @@ def test_email_uses_valve_headers_and_deployment_mailbox(callback, monkeypatch):
     assert message["Subject"] == "Confirm membership"
 
 
-PENDING = SimpleNamespace(id="user-1", email="user@example.org", role="pending")
+PENDING = SimpleNamespace(id="user-1", email="user@uu.se", role="pending")
 
 
 async def resend_endpoints(callback, event):
@@ -330,7 +383,7 @@ async def test_resend_sends_new_link_and_throttles(callback, monkeypatch):
     response = await post(browser_request())
     assert response.status_code == 200
     recipient, link = event.send_verification_email.call_args.args
-    assert recipient == "user@example.org"
+    assert recipient == "user@uu.se"
     token = parse_qs(urlsplit(link).query)["token"][0]
     assert event.decode_token(token) == {"user_id": "user-1", "email": recipient}
 
@@ -369,7 +422,7 @@ async def test_failed_resend_does_not_start_cooldown(callback):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case,status", [
     ("signed_out", 401), ("active", 200), ("verified", 200),
-    ("paused", 503), ("missing_group", 503),
+    ("paused", 503), ("missing_group", 503), ("other_domain", 403),
 ])
 async def test_resend_refused_without_sending(callback, case, status):
     event = callback.Event()
@@ -380,7 +433,7 @@ async def test_resend_refused_without_sending(callback, case, status):
         callback.get_current_user.return_value = PENDING
     if case == "active":
         callback.get_current_user.return_value = SimpleNamespace(
-            id="user-1", email="user@example.org", role="user",
+            id="user-1", email="user@uu.se", role="user",
         )
     elif case == "verified":
         callback.Groups.get_groups_by_member_id = AsyncMock(
@@ -392,6 +445,10 @@ async def test_resend_refused_without_sending(callback, case, status):
         )
     elif case == "missing_group":
         callback.Groups.get_group_by_name = AsyncMock(return_value=None)
+    elif case == "other_domain":
+        callback.get_current_user.return_value = SimpleNamespace(
+            id="user-1", email="user@gmail.com", role="pending",
+        )
     for endpoint in (get, post):
         response = await endpoint(browser_request())
         assert response.status_code == status
@@ -420,3 +477,128 @@ async def test_resend_rejects_cross_site_posts(callback, headers):
         await post(browser_request(**headers))
     assert error.value.status_code == 403
     event.send_verification_email.assert_not_called()
+
+
+async def signup_app(callback, event, *, active=True):
+    """An app with a stand-in for Open WebUI's signup route, guarded by the Function."""
+    from pydantic import BaseModel
+
+    class SignupForm(BaseModel):
+        email: str
+        password: str
+
+    app = FastAPI()
+    created = []
+
+    @app.post("/api/v1/auths/signup")
+    async def signup(form_data: SignupForm):
+        created.append(form_data.email)
+        return {"email": form_data.email}
+
+    callback.Functions.get_function_by_id = AsyncMock(
+        return_value=SimpleNamespace(is_active=active)
+    )
+    await event.event({}, __id__="verification", __app__=app)
+    return app, created
+
+
+async def post_signup(app, payload):
+    import httpx
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://example.org") as client:
+        if isinstance(payload, bytes):
+            return await client.post(
+                "/api/v1/auths/signup", content=payload,
+                headers={"content-type": "application/json"},
+            )
+        return await client.post("/api/v1/auths/signup", json=payload)
+
+
+@pytest.mark.asyncio
+async def test_signup_from_other_domain_refused_before_account_creation(callback):
+    app, created = await signup_app(callback, callback.Event())
+    response = await post_signup(app, {"email": "test@gmail.com", "password": "x"})
+    assert response.status_code == 403
+    assert "openllm@scilifelab.se" in response.json()["detail"]
+    assert created == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("email", ["user@uu.se", "User@Student.KTH.se", "x@scilifelab.se"])
+async def test_signup_from_allowed_domain_reaches_open_webui(callback, email):
+    app, created = await signup_app(callback, callback.Event())
+    response = await post_signup(app, {"email": email, "password": "x"})
+    assert response.status_code == 200
+    assert response.json() == {"email": email}
+    assert created == [email]
+
+
+@pytest.mark.asyncio
+async def test_signup_guard_passes_through_when_function_disabled(callback):
+    app, created = await signup_app(callback, callback.Event(), active=False)
+    response = await post_signup(app, {"email": "test@gmail.com", "password": "x"})
+    assert response.status_code == 200
+    assert created == ["test@gmail.com"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [b"not json", b"[]", {"password": "x"}, {"email": 1}])
+async def test_malformed_signup_gets_open_webui_validation(callback, payload):
+    app, created = await signup_app(callback, callback.Event())
+    response = await post_signup(app, payload)
+    assert response.status_code == 422
+    assert created == []
+
+
+@pytest.mark.asyncio
+async def test_oversized_signup_refused(callback):
+    app, created = await signup_app(callback, callback.Event())
+    response = await post_signup(
+        app, {"email": "user@uu.se", "password": "x" * (64 * 1024)}
+    )
+    assert response.status_code == 413
+    assert created == []
+
+
+@pytest.mark.asyncio
+async def test_signup_guard_reinstall_does_not_stack(callback):
+    app, created = await signup_app(callback, callback.Event())
+    await callback.Event().event({}, __id__="verification", __app__=app)
+    guards = [
+        r for r in app.router.routes
+        if getattr(r, "name", None) == callback.SIGNUP_GUARD_ROUTE_NAME
+    ]
+    assert len(guards) == 1 and app.router.routes[0] is guards[0]
+    response = await post_signup(app, {"email": "user@uu.se", "password": "x"})
+    assert response.status_code == 200
+    assert created == ["user@uu.se"]
+    response = await post_signup(app, {"email": "test@gmail.com", "password": "x"})
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_signup_guard_reaches_route_from_included_router(callback):
+    from fastapi import APIRouter
+    from pydantic import BaseModel
+
+    class SignupForm(BaseModel):
+        email: str
+
+    router = APIRouter()
+    created = []
+
+    @router.post("/signup")
+    async def signup(form_data: SignupForm):
+        created.append(form_data.email)
+        return {"ok": True}
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1/auths")
+    callback.Functions.get_function_by_id = AsyncMock(
+        return_value=SimpleNamespace(is_active=True)
+    )
+    await callback.Event().event({}, __id__="verification", __app__=app)
+    assert (await post_signup(app, {"email": "test@gmail.com"})).status_code == 403
+    assert (await post_signup(app, {"email": "user@uu.se"})).status_code == 200
+    assert created == ["user@uu.se"]

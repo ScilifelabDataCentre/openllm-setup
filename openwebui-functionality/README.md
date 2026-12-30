@@ -54,6 +54,12 @@ Sends a verification link to new `pending` signups via the Gmail API. Clicking
 **Verify email** on the link page adds the user to `email-verified`; it does not
 approve the account. Changing email removes the membership and invalidates old links.
 
+Only emails at a Swedish university or `scilifelab.se` domain (or a subdomain,
+e.g. `student.uu.se`) can sign up: other signups are refused with HTTP 403 and a
+contact address before an account is created. Edit `ALLOWED_EMAIL_DOMAINS` in
+the Function to change the list. Requires the Function to be enabled; accounts
+created by admins or via OAuth/LDAP are not checked.
+
 **Setup**
 
 1. Create group `email-verified` (no permissions, sharing off) and set the default

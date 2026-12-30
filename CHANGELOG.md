@@ -16,6 +16,8 @@ Notable changes to this repository, newest first. One line per change.
 
 ### Changed
 
+- Open WebUI: Email Verification refuses signups from emails outside Swedish
+  universities and `scilifelab.se`, pointing to openllm@scilifelab.se.
 - Open WebUI: Registration Questionnaire sends the account ID to whale-auth-tools
   so answers can be deleted with the account.
 - Open WebUI: Account Approval Notification returns users approved without a
